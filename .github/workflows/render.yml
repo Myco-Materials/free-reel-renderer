@@ -1,0 +1,70 @@
+name: Render Instagram Reel (Free FFmpeg + Edge-TTS)
+
+on:
+  repository_dispatch:
+    types: [render_reel]
+  workflow_dispatch:
+    inputs:
+      test_caption:
+        description: "Test caption (for manual Run workflow test)"
+        required: false
+        default: "Free zero-cost Reel test! #viral #news"
+
+permissions:
+  contents: write
+
+jobs:
+  render-and-notify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg, fonts, and Python packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+          pip install --quiet edge-tts requests
+
+      - name: Render vertical Reel MP4
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_PAYLOAD: ${{ toJson(github.event.client_payload) }}
+          TEST_CAPTION: ${{ github.event.inputs.test_caption }}
+        run: python render_reel.py
+
+      - name: Upload MP4 to Public GitHub Release
+        id: upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          ASSET_NAME="reel_${RUN_ID}.mp4"
+          mv final_reel.mp4 "${ASSET_NAME}"
+
+          if ! gh release view latest --repo "${REPO}" >/dev/null 2>&1; then
+            gh release create latest --repo "${REPO}" --title "Latest Rendered Reels" --notes "Auto-generated MP4 files for Instagram Reels"
+          fi
+
+          OLD_ASSETS=$(gh release view latest --repo "${REPO}" --json assets --jq '.assets | sort_by(.createdAt) | reverse | .[4:] | .[].name')
+          for old in $OLD_ASSETS; do
+            gh release delete-asset latest "$old" --repo "${REPO}" --yes || true
+          done
+
+          gh release upload latest "${ASSET_NAME}" --repo "${REPO}" --clobber
+          echo "video_url=https://github.com/${REPO}/releases/download/latest/${ASSET_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Notify Make.com Scenario 2 Webhook
+        if: github.event_name == 'repository_dispatch'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_PAYLOAD: ${{ toJson(github.event.client_payload) }}
+          VIDEO_URL: ${{ steps.upload.outputs.video_url }}
+        run: python render_reel.py --notify
